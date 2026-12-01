@@ -122,6 +122,7 @@ button.ghost:hover{background:var(--ink);color:var(--manila-lt);border-color:var
 .sc-title{font-family:var(--disp);font-weight:600;font-size:14.5px;line-height:1.2}
 .sc-time{font-family:var(--disp);font-weight:500;font-size:13px;color:var(--ink-soft);font-variant-numeric:tabular-nums;flex:none}
 .sc-sub{font-size:11px;color:var(--ink-soft);margin-top:2px;line-height:1.35}
+.sc-cue{font-family:var(--disp);font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink);margin-top:3px}
 .sc-note{font-size:11px;color:#7d7660;margin-top:3px;line-height:1.35;font-style:italic}
 .emptylib{padding:22px 14px;color:var(--ink-soft);font-size:13px;line-height:1.6;text-align:center}
 
@@ -191,9 +192,20 @@ button.ghost:hover{background:var(--ink);color:var(--manila-lt);border-color:var
 .song .note{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .song .ttl .dur{font-weight:400;font-size:.44em;color:#9a927c;margin-left:.5em;font-variant-numeric:tabular-nums;letter-spacing:.06em}
 .song .note{
-  grid-column:2;font-family:var(--ui);font-size:.30em;line-height:1.3;color:#6f6952;
-  margin-top:.16em;font-style:italic;
+  grid-column:2;font-family:var(--ui);font-size:.45em;line-height:1.25;color:#6f6952;
+  margin-top:.1em;font-style:italic;
 }
+/* start on the left, end on the right — the position says which is which,
+   so neither needs a label eating the 15 characters */
+.song .cue{
+  grid-column:2;display:flex;justify-content:space-between;gap:1em;
+  font-family:var(--disp);font-size:.42em;line-height:1.2;letter-spacing:.04em;
+  text-transform:uppercase;color:var(--ink);margin-top:.12em;
+}
+.song .cue span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.song .cue .a:not(:empty)::before{content:"\25B8\00a0"; color:#a79e85}
+.song .cue .b{text-align:right}
+.song .cue .b:not(:empty)::after{content:"\00a0\25C2"; color:#a79e85}
 .song.dup .num{color:var(--red);font-weight:700}
 .page-empty{
   position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;
@@ -330,6 +342,7 @@ body.dragging-now,body.dragging-now *{cursor:grabbing !important}
   <div class="sep"></div>
   <label class="chk"><input type="checkbox" id="optNotes" checked><span class="fld"><label>Notes</label></span></label>
   <label class="chk"><input type="checkbox" id="optTimes"><span class="fld"><label>Times</label></span></label>
+  <label class="chk" id="cueChk" style="display:none"><input type="checkbox" id="optCues"><span class="fld"><label>Start / end</label></span></label>
   <div class="sep"></div>
   <button class="ghost" id="btnSave">Save</button>
   <button class="ghost" id="btnOpen">Open</button>
@@ -466,7 +479,7 @@ const store = {
 let library = [];
 let sets = [[],[],[]];
 let draftSets = null;
-let cfg = { numSets:3, target:45, gap:25, notes:true, times:false, gig:"", date:"", url:"", tab:"", band:"", active:0, api:"", slId:"", slName:"", slUpdated:"", slVenue:"", slDate:"" };
+let cfg = { numSets:3, target:45, gap:25, notes:true, times:false, cues:false, gig:"", date:"", url:"", tab:"", band:"", active:0, api:"", slId:"", slName:"", slUpdated:"", slVenue:"", slDate:"" };
 
 const $ = s => document.querySelector(s);
 const el = (t,c,txt) => { const e=document.createElement(t); if(c) e.className=c; if(txt!=null) e.textContent=txt; return e; };
@@ -525,8 +538,17 @@ const HEAD = {
   artist:["artist","band original","original artist","by","performer"],
   length:["length","time","duration","run time","runtime","len"],
   notes:["notes","note","comment","comments","cue","cues","remarks"],
-  band:["band","group","project","act"]
+  band:["band","group","project","act"],
+  start:["start"],
+  end:["end"]
 };
+/* "end" would substring-match headers like "Recommended" or "Weekend", so the
+   cue columns are matched on the exact header only. */
+function colExact(headers, keys){
+  const norm=headers.map(h=>String(h).trim().toLowerCase());
+  for(const k of keys){ const i=norm.indexOf(k); if(i>=0) return i; }
+  return -1;
+}
 function colIndex(headers, keys){
   const norm=headers.map(h=>String(h).trim().toLowerCase());
   for(const k of keys){ const i=norm.indexOf(k); if(i>=0) return i; }
@@ -545,7 +567,8 @@ function ingestRows(rows){
   if(!rows || rows.length<2){ toast("No rows found"); return false; }
   const head=rows[0];
   const iT=colIndex(head,HEAD.title), iL=colIndex(head,HEAD.length),
-        iN=colIndex(head,HEAD.notes), iA=colIndex(head,HEAD.artist), iB=colIndex(head,HEAD.band);
+        iN=colIndex(head,HEAD.notes), iA=colIndex(head,HEAD.artist), iB=colIndex(head,HEAD.band),
+        iS=colExact(head,HEAD.start), iE=colExact(head,HEAD.end);
   if(iT<0){ toast("No Title column found in row 1"); return false; }
 
   const prev=library, taken=new Set();
@@ -559,6 +582,8 @@ function ingestRows(rows){
       notes:iN>=0?String(r[iN]||"").trim():"",
       seconds:iL>=0?parseLen(r[iL]):0,
       band:iB>=0?String(r[iB]||"").trim():"",
+      start:iS>=0?String(r[iS]||"").trim():"",
+      end:iE>=0?String(r[iE]||"").trim():"",
       ghost:false
     };
   }).filter(Boolean);
@@ -721,7 +746,10 @@ function usedWhere(){
   return m;
 }
 
+function anyCues(){ return library.some(s=>(s.start||"")||(s.end||"")); }
 function renderLibrary(){
+  const cc=$("#cueChk");
+  if(cc) cc.style.display = anyCues() ? "flex" : "none";
   const q=$("#search").value.trim().toLowerCase();
   const band=$("#bandFilter").value||"";
   const used=usedIds();
@@ -760,6 +788,7 @@ function renderLibrary(){
     r.appendChild(el("div","sc-time",mmss(s.seconds)));
     c.appendChild(r);
     if(s.artist) c.appendChild(el("div","sc-sub",s.artist));
+    if(s.start||s.end) c.appendChild(el("div","sc-cue",[s.start,s.end].filter(Boolean).join("  \u2192  ")));
     if(s.notes) c.appendChild(el("div","sc-note",s.notes));
     if(inSet) c.appendChild(el("div","tag in","In set "+inSet));
     if(s.ghost) c.appendChild(el("div","tag","Not in sheet"));
@@ -802,6 +831,12 @@ function buildPage(i){
     const t=el("span","ttl",s.title);
     if(cfg.times) t.appendChild(el("span","dur",mmss(s.seconds)));
     row.appendChild(t);
+    if(cfg.cues && (s.start||s.end)){
+      const cue=el("div","cue");
+      cue.appendChild(el("span","a",s.start||""));
+      cue.appendChild(el("span","b",s.end||""));
+      row.appendChild(cue);
+    }
     if(cfg.notes && s.notes) row.appendChild(el("div","note",s.notes));
     const kill=el("button","kill","\u00d7");
     kill.draggable=false;
@@ -1096,7 +1131,7 @@ async function restore(){
       library=[]; sets=[[],[],[]]; cfg.slId="";
     }
     $("#numSets").value=cfg.numSets; $("#target").value=cfg.target; $("#gap").value=cfg.gap;
-    $("#optNotes").checked=cfg.notes; $("#optTimes").checked=cfg.times;
+    $("#optNotes").checked=cfg.notes; $("#optTimes").checked=cfg.times; $("#optCues").checked=cfg.cues;
     $("#gigName").value=cfg.gig||""; $("#gigDate").value=cfg.date||""; $("#sheetUrl").value=cfg.url||"";
     $("#apiUrl").value=cfg.api||"";
     $("#tabName").value=cfg.tab||"";
@@ -1333,7 +1368,7 @@ async function renderSaved(){
       library=s.data.library||library; sets=s.data.sets||[]; cfg={...cfg,...s.data.cfg};
       $("#numSets").value=cfg.numSets; $("#target").value=cfg.target; $("#gap").value=cfg.gap;
       $("#gigName").value=cfg.gig||""; $("#gigDate").value=cfg.date||"";
-      $("#optNotes").checked=cfg.notes; $("#optTimes").checked=cfg.times;
+      $("#optNotes").checked=cfg.notes; $("#optTimes").checked=cfg.times; $("#optCues").checked=cfg.cues;
       buildBandFilter(library.some(x=>x.band));
       $("#dlgOpen").classList.remove("open"); renderSets(); toast("Opened");
     };
@@ -1393,6 +1428,7 @@ $("#target").onchange=e=>{ cfg.target=Math.max(5,+e.target.value||45); renderSet
 $("#gap").onchange=e=>{ cfg.gap=Math.max(0,+e.target.value||0); renderSets(); };
 $("#optNotes").onchange=e=>{ cfg.notes=e.target.checked; renderSets(); };
 $("#optTimes").onchange=e=>{ cfg.times=e.target.checked; renderSets(); };
+$("#optCues").onchange=e=>{ cfg.cues=e.target.checked; renderSets(); };
 $("#gigName").oninput=()=>renderSets();
 $("#gigDate").oninput=()=>renderSets();
 /* Closing the Open dialog with nothing loaded would drop you on a blank screen
